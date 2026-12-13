@@ -88,6 +88,31 @@ app.get('/api/health', (_req, res) => {
   res.json({ ready: Boolean(process.env.FAL_KEY), engine: 'Seedance 2.5', provider: 'fal.ai' });
 });
 
+// Read-only fal.ai credit balance. FAL_KEY must include billing:usage:read permission.
+app.get('/api/balance', async (_req, res) => {
+  const billingKey = process.env.FAL_BILLING_KEY || process.env.FAL_KEY;
+  if (!billingKey) return res.status(503).json({ error: 'fal.ai billing kaliti sozlanmagan.' });
+  try {
+    const response = await fetch('https://api.fal.ai/v1/account/billing?expand=credits', {
+      headers: { Authorization: `Key ${billingKey}`, Accept: 'application/json' },
+      signal: AbortSignal.timeout(10000),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const message = response.status === 403
+        ? 'FAL_KEY uchun billing:usage:read ruxsati kerak. fal.ai da BILLING yoki READONLY ruxsatli kalit yarating.'
+        : (data?.error?.message || `fal.ai balans API xatosi (${response.status}).`);
+      return res.status(response.status === 403 ? 403 : 502).json({ error: message });
+    }
+    const balance = Number(data?.credits?.current_balance);
+    if (!Number.isFinite(balance)) return res.status(502).json({ error: 'fal.ai javobida balans topilmadi.' });
+    return res.json({ balance, currency: data?.credits?.currency || 'USD', username: data?.username || null });
+  } catch (error) {
+    console.error('Balance fetch error:', error?.message || error);
+    return res.status(502).json({ error: 'Balansni tekshirish vaqtida xato yuz berdi.' });
+  }
+});
+
 app.post('/api/generate', generationLimiter, requireFalKey, upload.single('referenceFile'), async (req, res) => {
   let tempFile = req.file?.path;
   try {
@@ -168,11 +193,8 @@ app.get('/api/status/:jobId', statusLimiter, requireFalKey, async (req, res) => 
   }
 });
 
-app.get('/', (req, res) => {
-  res.sendFile(path.join(__dirname, 'index.html'));
-});
-app.use(express.static(path.join(__dirname, 'public'), { etag: true, maxAge: '1h' }));
-app.use((req, res) => res.sendFile(path.join(__dirname, 'index.html')));
+app.use(express.static(__dirname, { etag: true, maxAge: '1h', index: 'index.html' }));
+app.use((_req, res) => res.sendFile(path.join(__dirname, 'index.html')));
 
 app.use((err, _req, res, _next) => {
   if (err instanceof multer.MulterError) {
